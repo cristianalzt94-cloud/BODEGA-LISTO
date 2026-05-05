@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Consolidador Bodega Pro</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root { --meli: #3483fa; --fala: #00a1b1; --bg: #f0f2f5; --ok: #2ecc71; }
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; background: var(--bg); color: #333; }
+        .container { max-width: 1100px; margin: 20px auto; background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        
+        .tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+        .tab-btn { padding: 12px 25px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; background: #e4e6eb; transition: 0.3s; }
+        .tab-btn.active.meli { background: var(--meli); color: white; }
+        .tab-btn.active.fala { background: var(--fala); color: white; }
+        
+        #reader { width: 100%; max-width: 450px; margin: 0 auto 20px; border-radius: 12px; overflow: hidden; display: none; border: 2px solid #333; }
+        .btn-scan { background: #333; color: white; padding: 15px; border: none; border-radius: 8px; cursor: pointer; width: 100%; font-weight: bold; margin-bottom: 15px; }
+
+        .upload-section { border: 3px dashed #ccc; padding: 30px; text-align: center; border-radius: 10px; cursor: pointer; background: #f9f9f9; margin-bottom: 20px; }
+        .status-bar { padding: 15px; background: #e8f0fe; border-radius: 8px; margin-bottom: 20px; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        
+        table { width: 100%; border-collapse: collapse; }
+        th { padding: 12px; text-align: left; color: white; font-size: 0.85em; text-transform: uppercase; }
+        .meli-th { background: var(--meli); } .fala-th { background: var(--fala); }
+        td { border-bottom: 1px solid #eee; padding: 12px; vertical-align: middle; }
+        
+        .sku-tag { font-family: monospace; font-weight: bold; background: #f0f0f0; padding: 4px 8px; border-radius: 4px; border: 1px solid #ddd; }
+        .badge { color: white; padding: 5px 12px; border-radius: 15px; font-weight: bold; min-width: 30px; display: inline-block; text-align: center; }
+        
+        .row-checked { opacity: 0.4; background: #f8f9fa !important; }
+        .row-checked strong { text-decoration: line-through; }
+        .flash { animation: flash-green 0.6s ease; }
+        @keyframes flash-green { 0% { background: #2ecc71; } 100% { background: transparent; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="tabs">
+        <button class="tab-btn active meli" onclick="setMode('meli')">Mercado Libre</button>
+        <button class="tab-btn fala" onclick="setMode('fala')">Falabella</button>
+    </div>
+
+    <button id="scanBtn" class="btn-scan" onclick="toggleScanner()">📷 Activar Scanner de Cámara</button>
+    <div id="reader"></div>
+
+    <div class="upload-section" onclick="document.getElementById('pdfInput').click()">
+        <strong id="uploadTitle">Subir Etiquetas MeLi</strong>
+        <input type="file" id="pdfInput" hidden accept="application/pdf">
+    </div>
+
+    <div id="statusBar" class="status-bar" style="display:none;">
+        <span id="statusTxt">Listo</span>
+        <span>SKUs: <span id="totalSkus" style="background:#333; color:white; padding:2px 10px; border-radius:10px;">0</span></span>
+    </div>
+
+    <table>
+        <thead>
+            <tr id="tableHeader">
+                <th class="meli-th" style="width:50px">OK</th>
+                <th class="meli-th">Producto</th>
+                <th class="meli-th">SKU</th>
+                <th class="meli-th" style="text-align:center">Pendientes</th>
+            </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+    </table>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    let currentMode = 'meli', inventario = {}, scanner = null;
+
+    function setMode(mode) {
+        currentMode = mode;
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelector(`.tab-btn.${mode}`).classList.add('active');
+        document.getElementById('uploadTitle').innerText = mode === 'meli' ? "Subir Etiquetas MeLi" : "Subir Packing List Falabella";
+        const ths = document.querySelectorAll('th');
+        ths.forEach(th => th.className = mode === 'meli' ? 'meli-th' : 'fala-th');
+        document.getElementById('tableBody').innerHTML = "";
+    }
+
+    async function toggleScanner() {
+        const btn = document.getElementById('scanBtn');
+        if (!scanner) {
+            document.getElementById('reader').style.display = 'block';
+            scanner = new Html5Qrcode("reader");
+            await scanner.start({ facingMode: "environment" }, { fps: 15, qrbox: 250 }, (text) => {
+                let sku = text.trim();
+                if (inventario[sku] && inventario[sku].cantidad > 0) {
+                    inventario[sku].cantidad--;
+                    document.getElementById(`row-${sku}`).classList.add('flash');
+                    setTimeout(() => document.getElementById(`row-${sku}`).classList.remove('flash'), 600);
+                    if (window.speechSynthesis) {
+                        let msg = new SpeechSynthesisUtterance(inventario[sku].cantidad === 0 ? "Listo" : inventario[sku].cantidad);
+                        window.speechSynthesis.speak(msg);
+                    }
+                    renderTable(false);
+                }
+            });
+            btn.innerText = "🛑 Detener Scanner";
+        } else {
+            await scanner.stop(); scanner = null;
+            document.getElementById('reader').style.display = 'none';
+            btn.innerText = "📷 Activar Scanner de Cámara";
+        }
+    }
+
+    document.getElementById('pdfInput').addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        document.getElementById('statusBar').style.display = 'flex';
+        const reader = new FileReader();
+        reader.onload = async function() {
+            const pdf = await pdfjsLib.getDocument(new Uint8Array(this.result)).promise;
+            inventario = {};
+            if (currentMode === 'meli') await motorMeli(pdf); else await motorFalabella(pdf);
+            renderTable(true);
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    async function motorMeli(pdf) {
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            let texto = content.items.map(item => item.str).join(" ");
+            const regex = /(.*?)\s*SKU:\s*([\w\d.-]+)\s*Cantidad:\s*(\d+)/gi;
+            let m;
+            while ((m = regex.exec(texto)) !== null) {
+                let sku = m[2].trim(), cant = parseInt(m[3]);
+                let nom = m[1].replace(/☐|Venta:|Pack ID:/gi, '').trim();
+                if (inventario[sku]) inventario[sku].cantidad += cant;
+                else inventario[sku] = { nombre: nom, cantidad: cant };
+            }
+        }
+    }
+
+    async function motorFalabella(pdf) {
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            let items = content.items.map(item => item.str.trim()).filter(t => t.length > 0);
+            for (let j = 0; j < items.length; j++) {
+                if (items[j].includes("SKU:")) {
+                    let sku = items[j].replace("SKU:", "").trim();
+                    let cant = 1;
+                    // Buscar cantidad cercana
+                    for (let k = 1; k <= 4; k++) {
+                        if (items[j-k] && /^\d+$/.test(items[j-k]) && items[j-k].length <= 2) { cant = parseInt(items[j-k]); break; }
+                        if (items[j+k] && /^\d+$/.test(items[j+k]) && items[j+k].length <= 2) { cant = parseInt(items[j+k]); break; }
+                    }
+                    // Buscar Nombre y Limpiar basura (números sueltos al inicio)
+                    let nPartes = [];
+                    for (let k = 1; k <= 7; k++) {
+                        let p = items[j-k];
+                        if (!p || p.includes("SKU") || p.includes("Despacho") || /\d{2}\/\d{2}\/\d{4}/.test(p)) continue;
+                        nPartes.unshift(p);
+                        if (nPartes.length >= 3) break;
+                    }
+                    let nFinal = nPartes.join(" ").replace(/^[0-9\s]+|^[a-z]{1,2}\s/gi, "").trim();
+                    if (inventario[sku]) inventario[sku].cantidad += cant;
+                    else inventario[sku] = { nombre: nFinal, cantidad: cant };
+                }
+            }
+        }
+    }
+
+    function renderTable(reset) {
+        const tbody = document.getElementById('tableBody');
+        if (reset) tbody.innerHTML = "";
+        Object.keys(inventario).forEach(sku => {
+            const item = inventario[sku];
+            let row = document.getElementById(`row-${sku}`);
+            if (!row) { row = tbody.insertRow(); row.id = `row-${sku}`; }
+            const esOK = item.cantidad === 0;
+            row.className = esOK ? "row-checked" : "";
+            row.innerHTML = `
+                <td style="text-align:center"><input type="checkbox" ${esOK ? 'checked' : ''} onchange="manual('${sku}', this)"></td>
+                <td><strong>${item.nombre}</strong></td>
+                <td><span class="sku-tag">${sku}</span></td>
+                <td style="text-align:center"><span class="badge" style="background:${esOK?'var(--ok)':(currentMode==='meli'?'var(--meli)':'var(--fala)')}">${item.cantidad}</span></td>
+            `;
+            row.onclick = () => { if(!esOK) { inventario[sku].cantidad--; renderTable(false); } };
+        });
+        document.getElementById('totalSkus').innerText = Object.keys(inventario).length;
+    }
+
+    function manual(sku, chk) { if(chk.checked) inventario[sku].cantidad = 0; renderTable(false); }
+</script>
+</body>
+</html>
